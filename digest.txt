@@ -1,0 +1,837 @@
+Directory structure:
+└── citi-ws-project/
+    ├── scaffold.sh
+    └── backend/
+        ├── __init__.py
+        ├── _shared/
+        │   ├── __init__.py
+        │   ├── setup.py
+        │   └── shared/
+        │       ├── __init__.py
+        │       ├── app_factory.py
+        │       ├── auth.py
+        │       ├── config.py
+        │       ├── exceptions.py
+        │       ├── postgres_service.py
+        │       ├── schema.py
+        │       └── serializers.py
+        ├── achievements/
+        │   ├── __init__.py
+        │   └── main.py
+        ├── auth/
+        │   ├── __init__.py
+        │   └── main.py
+        ├── individuals/
+        │   ├── __init__.py
+        │   └── main.py
+        ├── metadata/
+        │   ├── __init__.py
+        │   └── main.py
+        └── teams/
+            ├── __init__.py
+            └── main.py
+
+================================================
+FILE: scaffold.sh
+================================================
+#!/usr/bin/env bash
+
+set -e
+
+BASE_DIR="backend"
+
+echo "Creating backend structure..."
+
+# Create main directories
+mkdir -p "$BASE_DIR"/_shared/shared
+mkdir -p "$BASE_DIR"/{individuals,teams,achievements,auth,metadata}
+
+# Create __init__.py in all Python dirs
+find "$BASE_DIR" -type d -exec touch {}/__init__.py \;
+
+# ---------- Shared Layer ----------
+cat <<EOF > "$BASE_DIR/_shared/shared/config.py"
+import os
+
+PG_CONFIG = {
+    "host": os.getenv("PG_HOST"),
+    "port": os.getenv("PG_PORT", "5432"),
+    "user": os.getenv("PG_USER"),
+    "password": os.getenv("PG_PASSWORD"),
+    "database": os.getenv("PG_DATABASE"),
+}
+
+IS_LOCAL = os.getenv("IS_LOCAL", "false").lower() == "true"
+EOF
+
+cat <<EOF > "$BASE_DIR/_shared/shared/app_factory.py"
+from fastapi import FastAPI
+
+def create_app() -> FastAPI:
+    app = FastAPI()
+    return app
+
+def create_handler(app: FastAPI):
+    from mangum import Mangum
+    return Mangum(app)
+EOF
+
+cat <<EOF > "$BASE_DIR/_shared/shared/serializers.py"
+from datetime import datetime
+from decimal import Decimal
+
+def _serialize(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+EOF
+
+cat <<EOF > "$BASE_DIR/_shared/shared/auth.py"
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPBearer
+
+security = HTTPBearer()
+
+def get_current_user(credentials=Depends(security)):
+    token = credentials.credentials
+    # TODO: decode & verify JWT
+    if not token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return {"user_id": "mock"}
+EOF
+
+cat <<EOF > "$BASE_DIR/_shared/shared/exceptions.py"
+from fastapi import HTTPException
+
+class AppException(HTTPException):
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(status_code=status_code, detail={
+            "code": code,
+            "message": message
+        })
+EOF
+
+# postgres_service assumed already exists
+touch "$BASE_DIR/_shared/shared/postgres_service.py"
+
+# ---------- Feature Modules Template ----------
+create_module () {
+    MODULE=$1
+
+    mkdir -p "$BASE_DIR/$MODULE"
+
+    cat <<EOF > "$BASE_DIR/$MODULE/main.py"
+from fastapi import APIRouter
+from _shared.shared.app_factory import create_app, create_handler
+
+app = create_app()
+router = APIRouter(prefix="/api/$MODULE")
+
+@router.get("/")
+def get_all():
+    return {"message": "GET $MODULE"}
+
+@router.post("/")
+def create():
+    return {"message": "POST $MODULE"}
+
+@router.put("/{id}")
+def update(id: str):
+    return {"message": f"PUT $MODULE {id}"}
+
+@router.delete("/{id}")
+def delete(id: str):
+    return {"message": f"DELETE $MODULE {id}"}
+
+app.include_router(router)
+
+handler = create_handler(app)
+EOF
+}
+
+# Create CRUD modules
+create_module "individuals"
+create_module "teams"
+create_module "achievements"
+
+# ---------- Auth Module ----------
+cat <<EOF > "$BASE_DIR/auth/main.py"
+from fastapi import APIRouter
+from _shared.shared.app_factory import create_app, create_handler
+
+app = create_app()
+router = APIRouter(prefix="/api/auth")
+
+@router.post("/login")
+def login():
+    return {"message": "login"}
+
+@router.post("/register")
+def register():
+    return {"message": "register"}
+
+@router.post("/refresh")
+def refresh():
+    return {"message": "refresh"}
+
+app.include_router(router)
+
+handler = create_handler(app)
+EOF
+
+# ---------- Metadata Module ----------
+cat <<EOF > "$BASE_DIR/metadata/main.py"
+from fastapi import APIRouter
+from _shared.shared.app_factory import create_app, create_handler
+
+app = create_app()
+router = APIRouter(prefix="/api/metadata")
+
+@router.get("/")
+def get_metadata():
+    return {"message": "metadata"}
+
+app.include_router(router)
+
+handler = create_handler(app)
+EOF
+
+echo "Structure created successfully."
+
+
+================================================
+FILE: backend/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/_shared/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/_shared/setup.py
+================================================
+from setuptools import setup, find_packages
+
+setup(
+    name="shared",
+    version="1.0.0",
+    packages=find_packages(),
+    install_requires=[
+        "psycopg[binary]==3.1.14",
+        "pyjwt>=2.8.0",
+        "bcrypt>=4.1.0",
+    ],
+)
+
+
+================================================
+FILE: backend/_shared/shared/__init__.py
+================================================
+from .postgres_service import (
+    get_connection,
+    execute_query,
+    execute_update,
+    execute_insert_returning,
+    execute_many,
+)
+from .serializers import serialize, serialize_rows
+from .config import PG_CONFIG, IS_LOCAL, JWT_SECRET
+from .auth import (
+    create_access_token,
+    get_current_user,
+    require_role,
+    require_min_role,
+)
+from .app_factory import create_app, create_handler
+from .schema import ensure_tables
+
+__all__ = [
+    "get_connection", "execute_query", "execute_update",
+    "execute_insert_returning", "execute_many",
+    "serialize", "serialize_rows",
+    "PG_CONFIG", "IS_LOCAL", "JWT_SECRET",
+    "create_access_token", "get_current_user", "require_role", "require_min_role",
+    "create_app", "create_handler",
+    "ensure_tables",
+]
+
+
+================================================
+FILE: backend/_shared/shared/app_factory.py
+================================================
+"""
+FastAPI app factory and Lambda handler factory.
+
+Every Lambda calls create_app() + create_handler() â€” that's it.
+All common config (CORS, exception handlers, lifespan, logging) lives here.
+"""
+
+import json
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Callable
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from mangum import Mangum
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s â€” %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+def create_app(
+    *,
+    title: str,
+    root_path: str,
+    version: str = "1.0.0",
+    on_startup: Callable | None = None,
+) -> FastAPI:
+    """
+    Create a fully configured FastAPI app.
+
+    Args:
+        title:      Service name shown in OpenAPI docs
+        root_path:  CloudFront prefix e.g. "/api/teams"
+                    Fixes OpenAPI docs URLs when served behind CloudFront
+        version:    API version string
+        on_startup: Optional callable run once on cold start (e.g. ensure_tables)
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator:
+        if on_startup:
+            try:
+                on_startup()
+                logger.info("[%s] startup hook completed", title)
+            except Exception as e:
+                # Don't crash Lambda on DB bootstrap failure â€” log and continue
+                logger.warning("[%s] startup hook failed: %s", title, e)
+        yield
+
+    app = FastAPI(
+        title=title,
+        version=version,
+        root_path=root_path,
+        lifespan=lifespan,
+    )
+
+    # â”€â”€ CORS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # â”€â”€ Global exception handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        logger.error("Unhandled exception: %s", exc, exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"error": "Internal server error", "detail": str(exc)},
+        )
+
+    return app
+
+
+def create_handler(app: FastAPI) -> Callable:
+    """
+    Wrap a FastAPI app with Mangum and return a Lambda-compatible handler.
+
+    The returned function IS the Lambda handler â€” assign it to `handler`
+    at module level so Terraform's `function.handler` entrypoint works.
+
+    Usage:
+        handler = create_handler(app)
+    """
+    asgi = Mangum(app, lifespan="on")
+
+    def handler(event: dict, context) -> dict:
+        logger.debug("Lambda event: %s", json.dumps(event, default=str))
+        return asgi(event, context)
+
+    return handler
+
+
+================================================
+FILE: backend/_shared/shared/auth.py
+================================================
+"""
+JWT authentication and RBAC helpers.
+
+Used by every Lambda as a FastAPI dependency â€” no inter-Lambda calls needed.
+Each Lambda verifies the token locally using the shared JWT_SECRET.
+
+Roles (highest â†’ lowest):
+  admin       â€” full access, manage users and roles
+  manager     â€” manage everything except users/roles
+  contributor â€” create/update but not delete
+  viewer      â€” read-only
+"""
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Annotated
+
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from .config import JWT_ALGORITHM, JWT_EXPIRY_MINUTES, JWT_SECRET
+
+logger = logging.getLogger(__name__)
+
+# Role hierarchy â€” higher index = more permissions
+ROLE_HIERARCHY = ["viewer", "contributor", "manager", "admin"]
+
+bearer_scheme = HTTPBearer(auto_error=True)
+
+
+# â”€â”€ Token creation (used by auth Lambda only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+def create_access_token(user_id: int, email: str, role: str) -> str:
+    """Create a signed JWT access token."""
+    expire = datetime.now(timezone.utc) + timedelta(minutes=JWT_EXPIRY_MINUTES)
+    payload = {
+        "sub": str(user_id),
+        "email": email,
+        "role": role,
+        "exp": expire,
+        "iat": datetime.now(timezone.utc),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+# â”€â”€ Token verification â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+def decode_token(token: str) -> dict:
+    """
+    Decode and verify a JWT. Raises HTTPException on any failure.
+    Returns the decoded payload dict.
+    """
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        return payload
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except jwt.InvalidTokenError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid token: {e}",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+# â”€â”€ FastAPI dependencies â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer_scheme)],
+) -> dict:
+    """
+    FastAPI dependency â€” extracts and verifies the Bearer token.
+    Returns the decoded JWT payload as a dict with keys:
+      sub (user id), email, role
+    """
+    return decode_token(credentials.credentials)
+
+
+def require_role(allowed_roles: list[str]):
+    """
+    FastAPI dependency factory â€” enforces minimum role.
+
+    Usage:
+        @app.delete("/{id}")
+        def delete(user=Depends(require_role(["admin", "manager"]))):
+            ...
+    """
+    def _check(user: dict = Depends(get_current_user)) -> dict:
+        if user.get("role") not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Required roles: {allowed_roles}",
+            )
+        return user
+    return _check
+
+
+def require_min_role(min_role: str):
+    """
+    FastAPI dependency factory â€” enforces minimum role by hierarchy.
+    e.g. require_min_role("contributor") allows contributor, manager, admin.
+    """
+    def _check(user: dict = Depends(get_current_user)) -> dict:
+        user_role = user.get("role", "viewer")
+        if ROLE_HIERARCHY.index(user_role) < ROLE_HIERARCHY.index(min_role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Minimum role required: {min_role}",
+            )
+        return user
+    return _check
+
+
+================================================
+FILE: backend/_shared/shared/config.py
+================================================
+"""
+Centralised configuration built from environment variables.
+
+Every Lambda gets these injected automatically by Terraform â€” no .env needed.
+"""
+
+import os
+
+# â”€â”€ Flags â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+IS_LOCAL: bool = os.getenv("IS_LOCAL", "true").lower() == "true"
+
+# â”€â”€ PostgreSQL â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+_ssl = "" if IS_LOCAL else " sslmode=require"
+
+PG_CONFIG: str = (
+    f"host={os.getenv('POSTGRES_HOST', 'localhost')} "
+    f"port={os.getenv('POSTGRES_PORT', '5432')} "
+    f"user={os.getenv('POSTGRES_USER', 'postgres')} "
+    f"password={os.getenv('POSTGRES_PASS', 'postgres')} "
+    f"dbname={os.getenv('POSTGRES_NAME', 'postgres')} "
+    f"connect_timeout=15"
+    f"{_ssl}"
+)
+
+# â”€â”€ JWT â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+JWT_SECRET: str = os.getenv("JWT_SECRET", "dev-secret-change-in-production")
+JWT_ALGORITHM: str = "HS256"
+JWT_EXPIRY_MINUTES: int = int(os.getenv("JWT_EXPIRY_MINUTES", "60"))
+
+
+================================================
+FILE: backend/_shared/shared/exceptions.py
+================================================
+from fastapi import HTTPException
+
+class AppException(HTTPException):
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(status_code=status_code, detail={
+            "code": code,
+            "message": message
+        })
+
+
+
+================================================
+FILE: backend/_shared/shared/postgres_service.py
+================================================
+"""
+PostgreSQL connection management and query helpers.
+
+Module-level connection pooling â€” connection persists across warm Lambda
+invocations within the same container, dramatically reducing cold-start cost.
+"""
+
+import logging
+from psycopg import connect, Connection
+
+logger = logging.getLogger(__name__)
+
+_PG_CONN: Connection | None = None
+
+
+def get_connection(config: str) -> Connection:
+    """Return a pooled connection, creating one if needed or if closed."""
+    global _PG_CONN
+    try:
+        if _PG_CONN is None or _PG_CONN.closed:
+            logger.info("Opening new PostgreSQL connection")
+            _PG_CONN = connect(config)
+        return _PG_CONN
+    except Exception as e:
+        logger.error("PostgreSQL connection failed: %s", e)
+        _PG_CONN = None
+        raise
+
+
+def execute_query(config: str, sql: str, params: tuple = ()) -> list[dict]:
+    """Run a SELECT â€” returns rows as list of dicts."""
+    global _PG_CONN
+    conn = get_connection(config)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            columns = [d[0] for d in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+    except Exception as e:
+        logger.error("execute_query error: %s | sql: %s", e, sql)
+        _PG_CONN = None
+        raise
+
+
+def execute_update(config: str, sql: str, params: tuple = ()) -> int:
+    """Run INSERT / UPDATE / DELETE â€” returns rowcount."""
+    global _PG_CONN
+    conn = get_connection(config)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            conn.commit()
+            return cur.rowcount
+    except Exception as e:
+        logger.error("execute_update error: %s | sql: %s", e, sql)
+        conn.rollback()
+        _PG_CONN = None
+        raise
+
+
+def execute_insert_returning(config: str, sql: str, params: tuple = ()) -> dict | None:
+    """Run INSERT ... RETURNING * â€” returns the new row as a dict."""
+    global _PG_CONN
+    conn = get_connection(config)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            conn.commit()
+            if cur.description is None:
+                return None
+            columns = [d[0] for d in cur.description]
+            row = cur.fetchone()
+            return dict(zip(columns, row)) if row else None
+    except Exception as e:
+        logger.error("execute_insert_returning error: %s | sql: %s", e, sql)
+        conn.rollback()
+        _PG_CONN = None
+        raise
+
+
+def execute_many(config: str, sql: str, params_list: list[tuple]) -> None:
+    """Run a batch INSERT / UPDATE efficiently using executemany."""
+    global _PG_CONN
+    conn = get_connection(config)
+    try:
+        with conn.cursor() as cur:
+            cur.executemany(sql, params_list)
+            conn.commit()
+    except Exception as e:
+        logger.error("execute_many error: %s | sql: %s", e, sql)
+        conn.rollback()
+        _PG_CONN = None
+        raise
+
+
+================================================
+FILE: backend/_shared/shared/schema.py
+================================================
+"""
+Database schema bootstrap.
+
+Called once per Lambda cold start via the on_startup hook in create_app().
+All CREATE TABLE IF NOT EXISTS statements live here â€” single source of truth
+for the schema across all Lambdas.
+
+Each Lambda only calls ensure_tables() â€” idempotent, safe to run repeatedly.
+"""
+
+import logging
+from .postgres_service import execute_update
+from .config import PG_CONFIG
+
+logger = logging.getLogger(__name__)
+
+
+def ensure_tables() -> None:
+    """
+    Create all application tables if they don't already exist.
+    Order matters â€” referenced tables must exist before FK tables.
+    """
+
+    # 1. Locations â€” no FK dependencies
+    execute_update(PG_CONFIG, """
+        CREATE TABLE IF NOT EXISTS locations (
+            id         SERIAL PRIMARY KEY,
+            name       VARCHAR(255) NOT NULL,
+            city       VARCHAR(255) NOT NULL,
+            country    VARCHAR(255) NOT NULL,
+            created_at TIMESTAMP DEFAULT NOW(),
+            updated_at TIMESTAMP DEFAULT NOW()
+        )
+    """)
+
+    # 2. Individuals â€” depends on locations
+    execute_update(PG_CONFIG, """
+        CREATE TABLE IF NOT EXISTS individuals (
+            id          SERIAL PRIMARY KEY,
+            name        VARCHAR(255) NOT NULL,
+            email       VARCHAR(255) UNIQUE NOT NULL,
+            role_type   VARCHAR(50)  NOT NULL DEFAULT 'direct'
+                            CHECK (role_type IN ('direct', 'non_direct')),
+            location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+            created_at  TIMESTAMP DEFAULT NOW(),
+            updated_at  TIMESTAMP DEFAULT NOW()
+        )
+    """)
+
+    # 3. Users â€” auth identities, depends on individuals (nullable FK)
+    execute_update(PG_CONFIG, """
+        CREATE TABLE IF NOT EXISTS users (
+            id            SERIAL PRIMARY KEY,
+            email         VARCHAR(255) UNIQUE NOT NULL,
+            password_hash VARCHAR(255) NOT NULL,
+            role          VARCHAR(50)  NOT NULL DEFAULT 'viewer'
+                              CHECK (role IN ('admin', 'manager', 'contributor', 'viewer')),
+            individual_id INTEGER REFERENCES individuals(id) ON DELETE SET NULL,
+            created_at    TIMESTAMP DEFAULT NOW(),
+            updated_at    TIMESTAMP DEFAULT NOW()
+        )
+    """)
+
+    # 4. Teams â€” depends on locations and individuals
+    execute_update(PG_CONFIG, """
+        CREATE TABLE IF NOT EXISTS teams (
+            id             SERIAL PRIMARY KEY,
+            name           VARCHAR(255) NOT NULL,
+            description    TEXT,
+            location_id    INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+            leader_id      INTEGER REFERENCES individuals(id) ON DELETE SET NULL,
+            org_leader_id  INTEGER REFERENCES individuals(id) ON DELETE SET NULL,
+            created_at     TIMESTAMP DEFAULT NOW(),
+            updated_at     TIMESTAMP DEFAULT NOW()
+        )
+    """)
+
+    # 5. Team members â€” junction table, depends on teams and individuals
+    execute_update(PG_CONFIG, """
+        CREATE TABLE IF NOT EXISTS team_members (
+            team_id       INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+            individual_id INTEGER NOT NULL REFERENCES individuals(id) ON DELETE CASCADE,
+            joined_at     TIMESTAMP DEFAULT NOW(),
+            PRIMARY KEY (team_id, individual_id)
+        )
+    """)
+
+    # 6. Achievements â€” depends on teams
+    execute_update(PG_CONFIG, """
+        CREATE TABLE IF NOT EXISTS achievements (
+            id          SERIAL PRIMARY KEY,
+            team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+            title       VARCHAR(255) NOT NULL,
+            description TEXT,
+            month       DATE NOT NULL,
+            created_at  TIMESTAMP DEFAULT NOW(),
+            updated_at  TIMESTAMP DEFAULT NOW()
+        )
+    """)
+
+    logger.info("All tables verified / created")
+
+
+================================================
+FILE: backend/_shared/shared/serializers.py
+================================================
+"""
+Serialization helpers used by every Lambda.
+
+Converts psycopg row dicts (which may contain datetime, Decimal, date objects)
+into plain Python dicts that FastAPI / JSON can handle cleanly.
+"""
+
+from datetime import datetime, date
+from decimal import Decimal
+
+
+def serialize(row: dict) -> dict:
+    """Convert a single DB row dict to a JSON-safe dict."""
+    result = {}
+    for k, v in row.items():
+        if isinstance(v, datetime):
+            result[k] = v.isoformat()
+        elif isinstance(v, date):
+            result[k] = v.isoformat()
+        elif isinstance(v, Decimal):
+            result[k] = float(v)
+        else:
+            result[k] = v
+    return result
+
+
+def serialize_rows(rows: list[dict]) -> list[dict]:
+    """Serialize a list of DB row dicts."""
+    return [serialize(row) for row in rows]
+
+
+================================================
+FILE: backend/achievements/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/achievements/main.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/auth/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/auth/main.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/individuals/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/individuals/main.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/metadata/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/metadata/main.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/teams/__init__.py
+================================================
+[Empty file]
+
+
+================================================
+FILE: backend/teams/main.py
+================================================
+[Empty file]
+
